@@ -1,0 +1,641 @@
+#!/data/data/com.termux/files/usr/bin/python
+# Universal Password Cracker with File Browser
+# Created for Termux with Beautiful Large Interface
+
+import os
+import sys
+import time
+import itertools
+import string
+import subprocess
+import threading
+import curses
+from pathlib import Path
+
+# ========== COLOR CODES ==========
+GREEN = '\033[92m'
+RED = '\033[91m'
+YELLOW = '\033[93m'
+BLUE = '\033[94m'
+PURPLE = '\033[95m'
+CYAN = '\033[96m'
+WHITE = '\033[97m'
+BOLD = '\033[1m'
+END = '\033[0m'
+
+# ========== GLOBAL VARIABLES ==========
+attempt_count = 0
+start_time = 0
+found_password = None
+stop_cracking = False
+current_password = ""
+
+# ========== FILE BROWSER FUNCTION ==========
+def browse_files(stdscr):
+    """Interactive file browser using curses"""
+    curses.curs_set(0)
+    curses.init_pair(1, curses.COLOR_CYAN, curses.COLOR_BLACK)
+    curses.init_pair(2, curses.COLOR_GREEN, curses.COLOR_BLACK)
+    curses.init_pair(3, curses.COLOR_YELLOW, curses.COLOR_BLACK)
+    curses.init_pair(4, curses.COLOR_RED, curses.COLOR_BLACK)
+    curses.init_pair(5, curses.COLOR_MAGENTA, curses.COLOR_BLACK)
+    
+    current_dir = os.path.expanduser("~")  # نبدأ من مجلد الرئيسي
+    selected = 0
+    scroll_offset = 0
+    
+    while True:
+        stdscr.clear()
+        h, w = stdscr.getmaxyx()
+        
+        # عنوان الشاشة
+        title = f"📁 FILE BROWSER - {current_dir}"
+        stdscr.attron(curses.color_pair(1) | curses.A_BOLD)
+        stdscr.addstr(0, w//2 - len(title)//2, title[:w-2])
+        stdscr.attroff(curses.color_pair(1) | curses.A_BOLD)
+        
+        # خط فاصل
+        stdscr.attron(curses.color_pair(5))
+        stdscr.addstr(1, 0, "─" * w)
+        stdscr.attroff(curses.color_pair(5))
+        
+        # قراءة محتويات المجلد
+        try:
+            items = [".. (Go Up)"] + sorted([f for f in os.listdir(current_dir) if not f.startswith('.')])
+        except:
+            items = [".. (Go Up)"]
+        
+        # عرض الملفات والمجلدات
+        max_display = h - 5
+        if selected < scroll_offset:
+            scroll_offset = selected
+        elif selected >= scroll_offset + max_display:
+            scroll_offset = selected - max_display + 1
+        
+        for i in range(max_display):
+            idx = scroll_offset + i
+            if idx >= len(items):
+                break
+            
+            item = items[idx]
+            full_path = os.path.join(current_dir, item) if item != ".. (Go Up)" else os.path.dirname(current_dir)
+            
+            # تحديد نوع العنصر
+            if item == ".. (Go Up)":
+                prefix = "⬆️ "
+                color = curses.color_pair(3)
+            elif os.path.isdir(full_path):
+                prefix = "📂 "
+                color = curses.color_pair(2)
+            else:
+                # ملف عادي
+                ext = os.path.splitext(item)[1].lower()
+                if ext in ['.zip', '.rar', '.7z', '.pdf', '.tar', '.gz', '.bz2']:
+                    prefix = "🔐 "  # ملف مشفر
+                    color = curses.color_pair(4) | curses.A_BOLD
+                else:
+                    prefix = "📄 "
+                    color = curses.color_pair(1)
+            
+            # عرض العنصر مع تمييز المختار
+            line = f"{prefix} {item}"
+            if len(line) > w - 3:
+                line = line[:w-6] + "..."
+            
+            if idx == selected:
+                stdscr.attron(curses.color_pair(5) | curses.A_BOLD | curses.A_REVERSE)
+                stdscr.addstr(3 + i, 2, line)
+                stdscr.attroff(curses.color_pair(5) | curses.A_BOLD | curses.A_REVERSE)
+            else:
+                stdscr.attron(color)
+                stdscr.addstr(3 + i, 2, line)
+                stdscr.attroff(color)
+        
+        # تعليمات في الأسفل
+        stdscr.attron(curses.color_pair(5))
+        stdscr.addstr(h-2, 2, "↑/↓: Navigate | Enter: Select | ←/→: Page Up/Down | q: Quit")
+        stdscr.attroff(curses.color_pair(5))
+        
+        stdscr.refresh()
+        key = stdscr.getch()
+        
+        if key == curses.KEY_UP and selected > 0:
+            selected -= 1
+        elif key == curses.KEY_DOWN and selected < len(items) - 1:
+            selected += 1
+        elif key == curses.KEY_LEFT:  # Page Up
+            selected = max(0, selected - max_display)
+        elif key == curses.KEY_RIGHT:  # Page Down
+            selected = min(len(items) - 1, selected + max_display)
+        elif key == 10:  # Enter
+            selected_item = items[selected]
+            if selected_item == ".. (Go Up)":
+                current_dir = os.path.dirname(current_dir)
+                selected = 0
+                scroll_offset = 0
+            else:
+                full_path = os.path.join(current_dir, selected_item)
+                if os.path.isdir(full_path):
+                    current_dir = full_path
+                    selected = 0
+                    scroll_offset = 0
+                else:
+                    # هذا ملف - نرجع المسار
+                    return full_path
+        elif key == ord('q'):
+            return None
+
+def file_browser():
+    """Wrapper for file browser"""
+    selected_file = curses.wrapper(browse_files)
+    return selected_file
+
+# ========== CLEAR SCREEN FUNCTION ==========
+def clear_screen():
+    os.system('clear')
+
+# ========== BEAUTIFUL LARGE BANNER ==========
+def show_banner():
+    print(PURPLE + BOLD + """
+    ╔══════════════════════════════════════════════════════════════════╗
+    ║                                                                  ║
+    ║     ██████  █████  ███████ ███████ ██     ██  ██████  ██████    ║
+    ║    ██      ██   ██ ██      ██      ██     ██ ██    ██ ██   ██   ║
+    ║    ██      ███████ ███████ █████   ██  █  ██ ██    ██ ██████    ║
+    ║    ██      ██   ██      ██ ██      ██ ███ ██ ██    ██ ██   ██   ║
+    ║     ██████ ██   ██ ███████ ███████  ███ ███   ██████  ██   ██   ║
+    ║                                                                  ║
+    ║                    ██████ ██████   █████  ██████  ██   ██       ║
+    ║                    ██      ██   ██ ██   ██ ██   ██ ██  ██       ║
+    ║                    ██      ██████  ███████ ██████  █████        ║
+    ║                    ██      ██   ██ ██   ██ ██      ██  ██       ║
+    ║                     ██████ ██   ██ ██   ██ ██      ██   ██      ║
+    ║                                                                  ║
+    ╚══════════════════════════════════════════════════════════════════╝
+    """ + END)
+    
+    print(CYAN + BOLD + " " * 30 + "⚡ PASSWORD RECOVERY TOOL v4.0 ⚡" + END)
+    print(BLUE + "─" * 80 + END)
+    print(YELLOW + "          ZIP | RAR | PDF | 7Z | TAR | GZ | BZ2" + END)
+    print(BLUE + "─" * 80 + END + "\n")
+
+# ========== CHECK DEPENDENCIES ==========
+def check_dependencies():
+    """Check if required tools are installed"""
+    tools = {
+        'unzip': 'pkg install unzip',
+        'unrar': 'pkg install unrar',
+        '7z': 'pkg install p7zip',
+        'python': 'already installed'
+    }
+    
+    missing = []
+    
+    print(YELLOW + "[*] Checking required tools..." + END)
+    
+    for tool in tools:
+        if tool == 'python':
+            continue
+        result = subprocess.run(f'which {tool}', shell=True, capture_output=True, text=True)
+        if not result.stdout.strip():
+            missing.append((tool, tools[tool]))
+    
+    if missing:
+        print(RED + "[!] Missing required tools:" + END)
+        for tool, install_cmd in missing:
+            print(f"    • {tool}: {YELLOW}{install_cmd}{END}")
+        
+        print(GREEN + "\n[i] Installing missing tools automatically..." + END)
+        for tool, install_cmd in missing:
+            print(f"    Installing {tool}...")
+            subprocess.run(install_cmd, shell=True)
+        
+        print(GREEN + "[✓] All tools installed successfully!" + END)
+        time.sleep(2)
+        return True
+    
+    print(GREEN + "[✓] All required tools are installed!" + END)
+    time.sleep(1)
+    return True
+
+# ========== DETECT FILE TYPE ==========
+def detect_file_type(filepath):
+    """Detect the type of encrypted file"""
+    ext = filepath.lower()
+    
+    if ext.endswith('.zip'):
+        return 'zip'
+    elif ext.endswith('.rar'):
+        return 'rar'
+    elif ext.endswith('.pdf'):
+        return 'pdf'
+    elif ext.endswith('.7z'):
+        return '7z'
+    elif ext.endswith(('.tar', '.tar.gz', '.tgz')):
+        return 'tar'
+    elif ext.endswith('.gz'):
+        return 'gz'
+    elif ext.endswith('.bz2'):
+        return 'bz2'
+    else:
+        return 'unknown'
+
+# ========== TRY PASSWORD FUNCTION ==========
+def try_password(filepath, file_type, password):
+    """Try a single password on the encrypted file"""
+    try:
+        if file_type == 'zip':
+            cmd = f'unzip -t -P "{password}" "{filepath}" 2>/dev/null'
+            result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+            return result.returncode == 0
+        
+        elif file_type == 'rar':
+            cmd = f'unrar t -p"{password}" "{filepath}" 2>/dev/null'
+            result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+            return result.returncode == 0
+        
+        elif file_type == '7z':
+            cmd = f'7z t "{filepath}" -p"{password}" 2>/dev/null'
+            result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+            return result.returncode == 0
+        
+        elif file_type == 'pdf':
+            try:
+                import PyPDF2
+                with open(filepath, 'rb') as f:
+                    pdf = PyPDF2.PdfReader(f)
+                    if pdf.is_encrypted:
+                        return pdf.decrypt(password) == 1
+                return False
+            except:
+                return False
+        
+        else:
+            return False
+            
+    except:
+        return False
+
+# ========== DICTIONARY ATTACK FUNCTION ==========
+def dictionary_attack(filepath, file_type, wordlist_path):
+    """Perform dictionary attack using wordlist"""
+    global attempt_count, found_password, stop_cracking
+    
+    print(YELLOW + f"\n[📖] Starting DICTIONARY ATTACK with wordlist: {wordlist_path}" + END)
+    print(BLUE + "─" * 70 + END)
+    
+    if not os.path.exists(wordlist_path):
+        print(RED + "[✗] Wordlist file not found!" + END)
+        return False
+    
+    # Count total lines in wordlist
+    total_lines = 0
+    with open(wordlist_path, 'r', encoding='utf-8', errors='ignore') as f:
+        total_lines = sum(1 for _ in f)
+    
+    print(CYAN + f"    Total passwords to try: {total_lines:,}" + END)
+    print(CYAN + "    Press Ctrl+C to stop\n" + END)
+    
+    with open(wordlist_path, 'r', encoding='utf-8', errors='ignore') as f:
+        for line in f:
+            if stop_cracking:
+                return False
+            
+            password = line.strip()
+            if not password:
+                continue
+            
+            attempt_count += 1
+            current_password = password
+            
+            # Show progress every 100 attempts
+            if attempt_count % 100 == 0:
+                elapsed = time.time() - start_time
+                speed = attempt_count / elapsed if elapsed > 0 else 0
+                percent = (attempt_count / total_lines) * 100
+                
+                sys.stdout.write('\r' + ' ' * 80 + '\r')
+                sys.stdout.write(GREEN + f"    [{attempt_count:,}/{total_lines:,}] {percent:.2f}% | Speed: {speed:.0f} p/s | Trying: {password[:30]}" + END)
+                sys.stdout.flush()
+            
+            # Try the password based on file type
+            if try_password(filepath, file_type, password):
+                found_password = password
+                return True
+    
+    return False
+
+# ========== BRUTE FORCE ATTACK FUNCTION ==========
+def brute_force_attack(filepath, file_type, charset, min_len, max_len):
+    """Perform brute force attack with character set"""
+    global attempt_count, found_password, stop_cracking
+    
+    print(YELLOW + f"\n[💥] Starting BRUTE FORCE ATTACK" + END)
+    print(BLUE + "─" * 70 + END)
+    print(CYAN + f"    Character set: {charset}" + END)
+    print(CYAN + f"    Length range: {min_len} - {max_len}" + END)
+    print(CYAN + "    Press Ctrl+C to stop\n" + END)
+    
+    total_combinations = 0
+    for length in range(min_len, max_len + 1):
+        total_combinations += len(charset) ** length
+    
+    print(CYAN + f"    Total combinations: {total_combinations:,}" + END)
+    
+    for length in range(min_len, max_len + 1):
+        if stop_cracking:
+            return False
+        
+        for guess in itertools.product(charset, repeat=length):
+            if stop_cracking:
+                return False
+            
+            password = ''.join(guess)
+            attempt_count += 1
+            current_password = password
+            
+            # Show progress every 1000 attempts
+            if attempt_count % 1000 == 0:
+                elapsed = time.time() - start_time
+                speed = attempt_count / elapsed if elapsed > 0 else 0
+                percent = (attempt_count / total_combinations) * 100 if total_combinations > 0 else 0
+                
+                sys.stdout.write('\r' + ' ' * 80 + '\r')
+                sys.stdout.write(GREEN + f"    [{attempt_count:,}] {percent:.6f}% | Speed: {speed:.0f} p/s | Trying: {password[:30]}" + END)
+                sys.stdout.flush()
+            
+            if try_password(filepath, file_type, password):
+                found_password = password
+                return True
+    
+    return False
+
+# ========== SHOW PROGRESS THREAD ==========
+def show_progress():
+    """Show real-time progress in a separate thread"""
+    global attempt_count, start_time, current_password
+    
+    while not found_password and not stop_cracking:
+        elapsed = time.time() - start_time
+        if attempt_count > 0 and elapsed > 0:
+            speed = attempt_count / elapsed
+            
+            sys.stdout.write('\r' + ' ' * 80 + '\r')
+            sys.stdout.write(CYAN + f"    ⏱️  Time: {elapsed:.0f}s | Attempts: {attempt_count:,} | Speed: {speed:.0f} p/s | Current: {current_password[:30]}" + END)
+            sys.stdout.flush()
+        time.sleep(0.5)
+
+# ========== INSTALL MISSING PDF SUPPORT ==========
+def install_pdf_support():
+    """Install PyPDF2 for PDF cracking"""
+    try:
+        import PyPDF2
+    except ImportError:
+        print(YELLOW + "[*] Installing PDF support (PyPDF2)..." + END)
+        subprocess.run("pip install PyPDF2", shell=True)
+
+# ========== MAIN FUNCTION ==========
+def main():
+    global start_time, found_password, stop_cracking
+    
+    clear_screen()
+    show_banner()
+    
+    # Check dependencies first
+    check_dependencies()
+    
+    while True:
+        clear_screen()
+        show_banner()
+        
+        # ========== MAIN MENU ==========
+        print(PURPLE + BOLD + """
+    ┌─────────────────────────────────────────────────────────────┐
+    │                    MAIN MENU                                │
+    ├─────────────────────────────────────────────────────────────┤
+    │                                                             │""" + END)
+        
+        print(PURPLE + BOLD + "    │  " + END + GREEN + " 1. 🔓 CRACK PASSWORD PROTECTED FILE" + END)
+        print(PURPLE + BOLD + "    │  " + END + YELLOW + " 2. 📖 BROWSE AND SELECT FILE" + END)
+        print(PURPLE + BOLD + "    │  " + END + BLUE + " 3. 📥 DOWNLOAD WORDLIST" + END)
+        print(PURPLE + BOLD + "    │  " + END + CYAN + " 4. ℹ️  INFORMATION" + END)
+        print(PURPLE + BOLD + "    │  " + END + RED + " 5. ❌ EXIT" + END)
+        
+        print(PURPLE + BOLD + """
+    │                                                             │
+    └─────────────────────────────────────────────────────────────┘
+    """ + END)
+        
+        choice = input(CYAN + "    👉 Enter your choice [1-5]: " + END).strip()
+        
+        if choice == '1':
+            # Manual file path
+            print(CYAN + "\n    📁 Enter path to encrypted file:" + END)
+            print(WHITE + "    Example: /sdcard/Download/secret.zip" + END)
+            filepath = input(GREEN + "    File path: " + END).strip()
+            
+        elif choice == '2':
+            # Browse for file
+            print(YELLOW + "\n    [*] Opening file browser..." + END)
+            time.sleep(1)
+            filepath = file_browser()
+            
+            if filepath is None:
+                print(YELLOW + "\n    [!] No file selected." + END)
+                input(YELLOW + "\n    Press Enter to continue..." + END)
+                continue
+            
+            print(GREEN + f"\n    [✓] Selected: {filepath}" + END)
+            time.sleep(1)
+            
+        elif choice == '3':
+            # Download wordlist
+            clear_screen()
+            show_banner()
+            
+            print(YELLOW + BOLD + "\n    📖 DOWNLOAD WORDLIST" + END)
+            print(BLUE + "    " + "─" * 60 + END)
+            
+            os.makedirs(os.path.expanduser("~/wordlists"), exist_ok=True)
+            
+            print(CYAN + "\n    [*] Downloading rockyou.txt wordlist..." + END)
+            
+            try:
+                subprocess.run("wget -O ~/wordlists/rockyou.txt.gz https://github.com/brannondorsey/naive-hashcat/releases/download/data/rockyou.txt.gz", shell=True)
+                subprocess.run("gunzip -f ~/wordlists/rockyou.txt.gz", shell=True)
+                print(GREEN + "\n    [✓] Wordlist downloaded to: ~/wordlists/rockyou.txt" + END)
+            except:
+                try:
+                    subprocess.run("curl -L -o ~/wordlists/rockyou.txt https://github.com/brannondorsey/naive-hashcat/releases/download/data/rockyou.txt", shell=True)
+                    print(GREEN + "\n    [✓] Wordlist downloaded to: ~/wordlists/rockyou.txt" + END)
+                except:
+                    print(RED + "\n    [✗] Failed to download." + END)
+            
+            input(YELLOW + "\n    Press Enter to continue..." + END)
+            continue
+            
+        elif choice == '4':
+            # Information
+            clear_screen()
+            show_banner()
+            
+            print(YELLOW + BOLD + "\n    ℹ️  ABOUT THIS TOOL" + END)
+            print(BLUE + "    " + "─" * 60 + END)
+            
+            info = [
+                "╔══════════════════════════════════════════════════════════╗",
+                "║         UNIVERSAL PASSWORD CRACKER v4.0                 ║",
+                "╠══════════════════════════════════════════════════════════╣",
+                "║                                                          ║",
+                "║  🔓 SUPPORTED FORMATS:                                   ║",
+                "║     • ZIP archives (.zip)                                ║",
+                "║     • RAR archives (.rar)                                ║",
+                "║     • 7Z archives (.7z)                                  ║",
+                "║     • PDF documents (.pdf)                               ║",
+                "║                                                          ║",
+                "║  ⚔️  ATTACK TYPES:                                        ║",
+                "║     • Dictionary Attack - Uses wordlist of passwords    ║",
+                "║     • Brute Force - Tries all character combinations    ║",
+                "║                                                          ║",
+                "║  📁 NEW FEATURE:                                         ║",
+                "║     • Interactive File Browser                           ║",
+                "║     • Browse and select files with arrow keys           ║",
+                "║                                                          ║",
+                "╚══════════════════════════════════════════════════════════╝"
+            ]
+            
+            for line in info:
+                print(CYAN + line + END)
+            
+            input(YELLOW + "\n    Press Enter to continue..." + END)
+            continue
+            
+        elif choice == '5':
+            print(PURPLE + BOLD + "\n    Thank you for using Password Cracker!" + END)
+            print(CYAN + "    Stay ethical! 🔐\n" + END)
+            break
+        
+        else:
+            print(RED + "    Invalid choice!" + END)
+            time.sleep(1)
+            continue
+        
+        # Continue with cracking (same as before)
+        if not os.path.exists(filepath):
+            print(RED + "    [✗] File not found!" + END)
+            input(YELLOW + "\n    Press Enter to continue..." + END)
+            continue
+        
+        file_type = detect_file_type(filepath)
+        if file_type == 'unknown':
+            print(RED + "    [✗] Unsupported file type!" + END)
+            input(YELLOW + "\n    Press Enter to continue..." + END)
+            continue
+        
+        print(GREEN + f"    [✓] File type detected: {file_type.upper()}" + END)
+        
+        # Choose attack type
+        print(CYAN + "\n    ⚔️  Choose attack type:" + END)
+        print(WHITE + "    1. Dictionary Attack (faster, needs wordlist)" + END)
+        print(WHITE + "    2. Brute Force Attack (slower, tries all combinations)" + END)
+        attack_choice = input(GREEN + "    Choose [1-2]: " + END).strip()
+        
+        # Reset globals
+        attempt_count = 0
+        found_password = None
+        stop_cracking = False
+        start_time = time.time()
+        
+        # Start progress thread
+        progress_thread = threading.Thread(target=show_progress)
+        progress_thread.daemon = True
+        progress_thread.start()
+        
+        success = False
+        
+        if attack_choice == '1':
+            # Dictionary attack
+            print(CYAN + "\n    📖 Enter path to wordlist file:" + END)
+            print(WHITE + "    Example: /sdcard/wordlist.txt or rockyou.txt" + END)
+            wordlist = input(GREEN + "    Wordlist path: " + END).strip()
+            success = dictionary_attack(filepath, file_type, wordlist)
+        
+        elif attack_choice == '2':
+            # Brute force
+            print(CYAN + "\n    🔤 Character sets:" + END)
+            print(WHITE + "    1. Numbers only (0-9)" + END)
+            print(WHITE + "    2. Lowercase letters (a-z)" + END)
+            print(WHITE + "    3. Uppercase letters (A-Z)" + END)
+            print(WHITE + "    4. Letters + numbers" + END)
+            print(WHITE + "    5. Full ASCII (all characters)" + END)
+            
+            charset_choice = input(GREEN + "    Choose charset [1-5]: " + END).strip()
+            
+            charset_map = {
+                '1': string.digits,
+                '2': string.ascii_lowercase,
+                '3': string.ascii_uppercase,
+                '4': string.ascii_letters + string.digits,
+                '5': string.printable.strip()
+            }
+            
+            charset = charset_map.get(charset_choice, string.ascii_lowercase + string.digits)
+            
+            print(CYAN + "\n    📏 Enter minimum password length:" + END)
+            min_len = int(input(GREEN + "    Min length: " + END).strip() or "1")
+            
+            print(CYAN + "\n    📏 Enter maximum password length:" + END)
+            max_len = int(input(GREEN + "    Max length: " + END).strip() or "4")
+            
+            success = brute_force_attack(filepath, file_type, charset, min_len, max_len)
+        
+        # Stop cracking and show result
+        stop_cracking = True
+        time.sleep(1)
+        
+        clear_screen()
+        show_banner()
+        
+        print(BLUE + "\n    " + "═" * 60 + END)
+        
+        if success and found_password:
+            print(GREEN + BOLD + f"""
+    ╔══════════════════════════════════════════════════════════╗
+    ║                                                          ║
+    ║          🎉  PASSWORD FOUND SUCCESSFULLY!  🎉           ║
+    ║                                                          ║
+    ╚══════════════════════════════════════════════════════════╝
+            """ + END)
+            
+            print(CYAN + BOLD + f"\n    🔑 PASSWORD: {found_password}" + END)
+            print(YELLOW + f"\n    📊 Statistics:" + END)
+            print(WHITE + f"       Total attempts: {attempt_count:,}" + END)
+            print(WHITE + f"       Time elapsed: {time.time() - start_time:.2f} seconds" + END)
+            
+        else:
+            print(RED + BOLD + """
+    ╔══════════════════════════════════════════════════════════╗
+    ║                                                          ║
+    ║          ❌  PASSWORD NOT FOUND  ❌                      ║
+    ║                                                          ║
+    ╚══════════════════════════════════════════════════════════╝
+            """ + END)
+            
+            print(YELLOW + f"\n    📊 Statistics:" + END)
+            print(WHITE + f"       Total attempts: {attempt_count:,}" + END)
+            print(WHITE + f"       Time elapsed: {time.time() - start_time:.2f} seconds" + END)
+            print(YELLOW + "\n    💡 Try a different wordlist or longer brute force." + END)
+        
+        print(BLUE + "\n    " + "═" * 60 + END)
+        input(YELLOW + "\n    Press Enter to continue..." + END)
+
+# ========== PROGRAM ENTRY POINT ==========
+if __name__ == "__main__":
+    try:
+        install_pdf_support()
+        main()
+    except KeyboardInterrupt:
+        stop_cracking = True
+        print(YELLOW + "\n\n    [!] Interrupted by user. Exiting..." + END)
+    except Exception as e:
+        print(RED + f"\n    [✗] Error: {e}" + END)
